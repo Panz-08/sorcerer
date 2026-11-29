@@ -61,6 +61,8 @@ Sorcerer menggabungkan dua sisi:
 - **44 format** dari gambar, vektor, dokumen kantor, teks, sampai media.
 - **Batch paralel** dengan worker thread (jumlah worker bisa diatur).
 - **Merge ke PDF** dari gambar, PDF, dokumen, atau teks.
+- **Target-size shrink** — `sorce shrink` compresses images to a byte budget
+  using JPEG quality search and progressive downscaling.
 - **PDF page selection**: `all`, `1`, `2-5`, `1,3,7-9`, `10-`.
 - **Operasi gambar**: resize, rotate, flip, grayscale, background untuk alpha.
 - **Output aman**: tidak menimpa file secara default; jika target sama dengan
@@ -354,6 +356,7 @@ otomatis dianggap sebagai `convert`.
 | --- | --- | --- |
 | `sorce convert <INPUT...>` | `c`, `conv` | konversi file, folder, atau glob |
 | `sorce batch [PATH...]` | `b` | batch rekursif dengan struktur folder |
+| `sorce shrink <INPUT...> --max <SIZE>` | `sh` | compress images below a target size |
 | `sorce merge <INPUT...> -o <FILE>` | | gabungkan ke satu PDF |
 | `sorce inspect <FILE...>` | `info` | metadata file (teks atau JSON) |
 | `sorce formats` | `list` | daftar format yang didukung |
@@ -367,6 +370,7 @@ Bantuan lengkap:
 sorce --help
 sorce convert --help
 sorce batch --help
+sorce shrink --help
 sorce merge --help
 ```
 
@@ -390,6 +394,24 @@ sorce batch [PATH...] [OPTIONS]
 Default memproses folder saat ini secara rekursif dan mempertahankan struktur
 folder. Gunakan `--flat` untuk meratakan output dan `--no-recursive` untuk
 hanya folder teratas. `-j N` mengatur jumlah worker (0 = satu per CPU).
+
+### `shrink`
+
+```bash
+sorce shrink INPUT... --max SIZE [OPTIONS]
+```
+
+Compresses images to JPEG until the encoded file fits the byte budget. The
+highest quality that fits is found first; if even `--min-quality` (default 30)
+is too large, the image is downscaled in 0.9 steps until its short side reaches
+64 px.
+
+- `--max` accepts `500kb`, `900k`, `1.5mb`, `2M` or `750000` (K/M are binary).
+- `-o` is a file for one input and a directory for several inputs. Without it,
+  Sorcerer writes `<stem>.min.jpg` next to each input.
+- `--to` only supports `jpg`/`jpeg` for now.
+- `--max-dim 1920x1080` (or `1920x`, `x1080`) downscales before compression.
+- `-y` overwrites, `-n` prints the plan, `--quiet` hides per-file output.
 
 ### `merge`
 
@@ -459,6 +481,12 @@ sorce convert scan.png --rotate 90 --flip h --grayscale -o scan-fixed.png
 
 # Background putih untuk PNG transparan → JPEG
 sorce convert logo.png --to jpg --background white -o logo.jpg
+
+# Compress a photo to 300 KB or less
+sorce shrink foto.jpg -o kecil.jpg --max 300kb
+
+# Shrink every PNG in a folder into 900 KB JPEGs
+sorce shrink *.png -o small --max 900k
 ```
 
 ### PDF

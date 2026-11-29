@@ -10,7 +10,7 @@ fn version_and_doctor_work() {
         .arg("--version")
         .assert()
         .success()
-        .stdout(predicate::str::contains("sorce 0.1.0"));
+        .stdout(predicate::str::contains("sorce 0.2.0"));
 
     Command::cargo_bin("sorce")
         .unwrap()
@@ -54,6 +54,79 @@ fn bare_png_to_pdf_uses_convert_shorthand() {
 
     let bytes = std::fs::read(&output).unwrap();
     assert!(bytes.starts_with(b"%PDF"));
+}
+
+fn write_noise_png(path: &std::path::Path, width: u32, height: u32) {
+    let mut img = image::RgbaImage::new(width, height);
+    let mut state = 0x9e37_79b9u32;
+    for y in 0..height {
+        for x in 0..width {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let r = (state >> 24) as u8;
+            let g = (state >> 16) as u8;
+            let b = (state >> 8) as u8;
+            img.put_pixel(x, y, image::Rgba([r, g, b, 255]));
+        }
+    }
+    img.save(path).unwrap();
+}
+
+#[test]
+fn shrink_png_to_jpeg_under_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("noise.png");
+    let output = dir.path().join("small.jpg");
+    write_noise_png(&input, 640, 480);
+
+    Command::cargo_bin("sorce")
+        .unwrap()
+        .arg("shrink")
+        .arg(&input)
+        .args(["-o", output.to_str().unwrap(), "--max", "30kb", "--quiet"])
+        .assert()
+        .success();
+
+    let bytes = std::fs::read(&output).unwrap();
+    assert!(bytes.len() as u64 <= 30 * 1024);
+    assert!(image::open(&output).is_ok());
+}
+
+#[test]
+fn shrink_defaults_to_min_jpg_alongside_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("photo.png");
+    write_noise_png(&input, 320, 240);
+    let expected = dir.path().join("photo.min.jpg");
+
+    Command::cargo_bin("sorce")
+        .unwrap()
+        .args(["shrink"])
+        .arg(&input)
+        .args(["--max", "40kb", "--quiet"])
+        .assert()
+        .success();
+
+    assert!(expected.exists());
+    assert!(std::fs::metadata(&expected).unwrap().len() <= 40 * 1024);
+    assert!(image::open(&expected).is_ok());
+}
+
+#[test]
+fn shrink_rejects_invalid_max_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("tiny.png");
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([10, 20, 30, 255]))
+        .save(&input)
+        .unwrap();
+
+    Command::cargo_bin("sorce")
+        .unwrap()
+        .arg("shrink")
+        .arg(&input)
+        .args(["--max", "nonsense"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("invalid size"));
 }
 
 #[test]

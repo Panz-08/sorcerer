@@ -12,6 +12,11 @@ pub fn parse_format(s: &str) -> Result<Format, String> {
     s.parse::<Format>().map_err(|e| e.to_string())
 }
 
+/// Parse a byte size such as `500kb`, `1.5mb`, `2M` or `750000`.
+pub fn parse_size_arg(s: &str) -> Result<u64, String> {
+    sorcerer::core::shrink::parse_size(s).map_err(|e| e.to_string())
+}
+
 #[derive(Debug, Parser)]
 #[command(
     name = "sorce",
@@ -21,7 +26,7 @@ pub fn parse_format(s: &str) -> Result<Format, String> {
     about = "Sorcerer — an all-in-one file & document converter for the terminal",
     long_about = "Sorcerer converts images, PDFs, office documents, SVGs, text and media \
                   without leaving the terminal. Run without a command to open the ratatui interface.",
-    after_help = "Examples:\n  sorce photo.jpg -o photo.png\n  sorce scan.pdf -o pages --to png --dpi 200\n  sorce report.docx -o report.pdf\n  sorce batch ~/Pictures --to webp -o converted -j 8\n  sorce merge a.pdf b.pdf -o combined.pdf\n  sorce doctor\n\nCrafted by Panz-08 · https://github.com/Panz-08/sorcerer"
+    after_help = "Examples:\n  sorce photo.jpg -o photo.png\n  sorce scan.pdf -o pages --to png --dpi 200\n  sorce report.docx -o report.pdf\n  sorce batch ~/Pictures --to webp -o converted -j 8\n  sorce merge a.pdf b.pdf -o combined.pdf\n  sorce shrink photo.jpg -o small.jpg --max 300kb\n  sorce doctor\n\nCrafted by Panz-08 · https://github.com/Panz-08/sorcerer"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -37,6 +42,10 @@ pub enum Command {
     /// Convert a whole folder or glob into an output directory.
     #[command(alias = "b")]
     Batch(BatchArgs),
+
+    /// Compress images so they stay under a maximum file size.
+    #[command(alias = "sh")]
+    Shrink(ShrinkArgs),
 
     /// Merge PDFs, images, documents or text into one PDF.
     #[command(alias = "m")]
@@ -193,6 +202,46 @@ pub struct BatchArgs {
     pub no_recursive: bool,
 }
 
+/// `sorce shrink`
+#[derive(Debug, Args)]
+pub struct ShrinkArgs {
+    /// Input files, directories or glob patterns.
+    #[arg(required = true, value_name = "INPUT")]
+    pub inputs: Vec<String>,
+
+    /// Output file (one input) or directory (several inputs).
+    #[arg(short = 'o', long, value_name = "PATH")]
+    pub output: Option<PathBuf>,
+
+    /// Maximum output size (e.g. 500kb, 900k, 1.5mb, 2M, 750000).
+    #[arg(long, value_name = "SIZE", value_parser = parse_size_arg)]
+    pub max: u64,
+
+    /// Output format (JPEG only for now).
+    #[arg(long, value_name = "FORMAT", default_value = "jpg")]
+    pub to: String,
+
+    /// Lowest JPEG quality to try (1-100).
+    #[arg(long, value_name = "1-100", default_value_t = 30)]
+    pub min_quality: u8,
+
+    /// Downscale before compressing (e.g. 1920x1080, 1920x, x1080).
+    #[arg(long, value_name = "WxH")]
+    pub max_dim: Option<String>,
+
+    /// Replace existing output files.
+    #[arg(short = 'y', long)]
+    pub overwrite: bool,
+
+    /// Show the plan without writing anything.
+    #[arg(short = 'n', long)]
+    pub dry_run: bool,
+
+    /// Only print errors and the final summary.
+    #[arg(long)]
+    pub quiet: bool,
+}
+
 /// `sorce merge`
 #[derive(Debug, Args)]
 pub struct MergeArgs {
@@ -281,6 +330,29 @@ mod tests {
     #[test]
     fn cli_is_well_formed() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn parses_shrink_size_and_alias() {
+        let cli = Cli::try_parse_from([
+            "sorce",
+            "sh",
+            "photo.jpg",
+            "--max",
+            "1.5mb",
+            "--min-quality",
+            "40",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Command::Shrink(args)) => {
+                assert_eq!(args.max, 1_572_864);
+                assert_eq!(args.min_quality, 40);
+                assert_eq!(args.to, "jpg");
+            }
+            _ => panic!("expected shrink"),
+        }
+        assert!(Cli::try_parse_from(["sorce", "shrink", "a.jpg", "--max", "nope"]).is_err());
     }
 
     #[test]

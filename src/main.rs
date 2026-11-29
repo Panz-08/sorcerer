@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -14,7 +15,7 @@ use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 
 use cli::{
     BatchArgs, Cli, Command, ConvertArgs, ConvertFlags, FormatsArgs, InspectArgs, MergeArgs,
-    TuiArgs,
+    ShrinkArgs, TuiArgs,
 };
 use sorcerer::core::batch::{BatchSpec, JobProgressFn, Plan, Summary, build_plan, execute_plan};
 use sorcerer::core::format::Format;
@@ -23,6 +24,7 @@ use sorcerer::core::options::{
     ConvertOptions, Fit, Flip, PageSelection, PageSize, Resize, Rotation, parse_color,
 };
 use sorcerer::core::progress::Progress;
+use sorcerer::core::shrink::{self, ShrinkOptions};
 use sorcerer::util::{human, paths, term};
 
 fn main() {
@@ -56,6 +58,8 @@ fn needs_convert(args: &[OsString]) -> bool {
         "conv",
         "batch",
         "b",
+        "shrink",
+        "sh",
         "merge",
         "inspect",
         "info",
@@ -77,6 +81,7 @@ fn dispatch(cli: Cli) -> Result<()> {
         None => sorcerer::tui::run(None),
         Some(Command::Convert(args)) => cmd_convert(args),
         Some(Command::Batch(args)) => cmd_batch(args),
+        Some(Command::Shrink(args)) => cmd_shrink(args),
         Some(Command::Merge(args)) => cmd_merge(args),
         Some(Command::Inspect(args)) => cmd_inspect(args),
         Some(Command::Formats(args)) => cmd_formats(args),
@@ -200,6 +205,285 @@ fn cmd_batch(args: BatchArgs) -> Result<()> {
     };
     let plan = build_plan(&inputs, &spec).context("could not plan the batch")?;
     run_plan(plan, opts, &args.flags)
+}
+
+// ---------------------------------------------------------------------------
+// shrink
+// ---------------------------------------------------------------------------
+
+struct ShrinkReport {
+    input: PathBuf,
+    output: PathBuf,
+    before: u64,
+    after: u64,
+    quality: u8,
+    width: u32,
+    height: u32,
+    error: Option<String>,
+}
+
+fn cmd_shrink(args: ShrinkArgs) -> Result<()> {
+    if !args.to.eq_ignore_ascii_case("jpg") && !args.to.eq_ignore_ascii_case("jpeg") {
+        anyhow::bail!(
+            "shrink currently supports JPEG only (--to jpg); got `{}`",
+            args.to
+        );
+    }
+
+    let max_dim = match args.max_dim.as_deref() {
+        Some(spec) => {
+            let parsed = Resize::parse(spec)?;
+            Some(Resize::new(parsed.width, parsed.height, Fit::Contain))
+        }
+        None => None,
+    };
+    let opts = ShrinkOptions {
+        max_bytes: args.max,
+        min_quality: args.min_quality,
+        max_dim,
+    };
+    opts.validate().context("invalid shrink options")?;
+
+    let inputs =
+        paths::expand_inputs(&args.inputs, false, &[]).context("could not collect input files")?;
+    let jobs = plan_shrink_jobs(&inputs, args.output.as_deref())?;
+
+    let started = Instant::now();
+    let visible = !args.quiet && term::stderr_colors();
+    let bar = ProgressBar::new(jobs.len() as u64);
+    bar.set_draw_target(if visible {
+        ProgressDrawTarget::stderr()
+    } else {
+        ProgressDrawTarget::hidden()
+    });
+    bar.set_style(
+        ProgressStyle::with_template(
+            "{spinner:.magenta} {msg:.52} [{bar:28.magenta/blue}] {pos}/{len}",
+        )
+        .unwrap()
+        .progress_chars("█▓░"),
+    );
+    bar.set_message("shrinking");
+
+    let mut reports = Vec::with_capacity(jobs.len());
+    for (input, output) in &jobs {
+        let before = std::fs::metadata(input).map(|m| m.len()).unwrap_or(0);
+        let label = input
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| input.display().to_string());
+        bar.set_message(format!("shrinking {label}"));
+
+        let result = if args.dry_run {
+            shrink::shrink_path(input, &opts)
+        } else {
+            shrink::shrink_file(input, output, &opts, args.overwrite)
+        };
+
+        reports.push(match result {
+            Ok(outcome) => ShrinkReport {
+                input: input.clone(),
+                output: output.clone(),
+                before,
+                after: outcome.len() as u64,
+                quality: outcome.quality,
+                width: outcome.width,
+                height: outcome.height,
+                error: None,
+            },
+            Err(err) => ShrinkReport {
+                input: input.clone(),
+                output: output.clone(),
+                before,
+                after: 0,
+                quality: 0,
+                width: 0,
+                height: 0,
+                error: Some(err.to_string()),
+            },
+        });
+        bar.inc(1);
+    }
+    bar.finish_and_clear();
+
+    print_shrink_report(&reports, &opts, args.dry_run, args.quiet, started.elapsed());
+
+    let failed = reports
+        .iter()
+        .filter(|report| report.error.is_some())
+        .count();
+    if failed > 0 {
+        anyhow::bail!("{failed} image(s) could not be shrunk");
+    }
+    Ok(())
+}
+
+fn plan_shrink_jobs(inputs: &[PathBuf], output: Option<&Path>) -> Result<Vec<(PathBuf, PathBuf)>> {
+    let directory_mode = match output {
+        None => false,
+        Some(path) => path.is_dir() || inputs.len() > 1,
+    };
+
+    let mut jobs = Vec::with_capacity(inputs.len());
+    match output {
+        None => {
+            for input in inputs {
+                jobs.push((input.clone(), alongside_shrink_path(input)));
+            }
+        }
+        Some(path) if directory_mode => {
+            if path.exists() && !path.is_dir() {
+                anyhow::bail!(
+                    "{} is a file but there are {} inputs; pass a directory",
+                    path.display(),
+                    inputs.len()
+                );
+            }
+            if !path.exists() && inputs.len() > 1 && path.extension().is_some() {
+                anyhow::bail!(
+                    "{} looks like a file but there are {} inputs; pass a directory",
+                    path.display(),
+                    inputs.len()
+                );
+            }
+            for input in inputs {
+                jobs.push((input.clone(), path.join(shrink_file_name(input))));
+            }
+        }
+        Some(path) => {
+            if inputs.len() != 1 {
+                anyhow::bail!("a single output file needs exactly one input");
+            }
+            jobs.push((inputs[0].clone(), shrink_output_file(path)?));
+        }
+    }
+
+    let mut seen = HashSet::new();
+    for (_, output) in &jobs {
+        if !seen.insert(output.clone()) {
+            anyhow::bail!("several inputs map to the same output {}", output.display());
+        }
+    }
+    Ok(jobs)
+}
+
+fn shrink_file_name(input: &Path) -> String {
+    format!("{}.min.jpg", paths::file_stem(input))
+}
+
+fn alongside_shrink_path(input: &Path) -> PathBuf {
+    input.with_file_name(shrink_file_name(input))
+}
+
+fn shrink_output_file(path: &Path) -> Result<PathBuf> {
+    if let Some(ext) = path.extension().and_then(|ext| ext.to_str()) {
+        if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
+            return Ok(path.to_path_buf());
+        }
+        anyhow::bail!(
+            "shrink writes JPEG; output `{}` has extension .{ext} (use .jpg or .jpeg)",
+            path.display()
+        );
+    }
+    if path.exists() {
+        return Ok(path.to_path_buf());
+    }
+    Ok(path.with_extension("jpg"))
+}
+
+fn print_shrink_report(
+    reports: &[ShrinkReport],
+    opts: &ShrinkOptions,
+    dry_run: bool,
+    quiet: bool,
+    elapsed: std::time::Duration,
+) {
+    let succeeded: Vec<&ShrinkReport> = reports
+        .iter()
+        .filter(|report| report.error.is_none())
+        .collect();
+    let failed: Vec<&ShrinkReport> = reports
+        .iter()
+        .filter(|report| report.error.is_some())
+        .collect();
+
+    if dry_run {
+        println!(
+            "{} {}",
+            term::bold("sorcerer · shrink dry run"),
+            term::dim(&format!("({})", sorcerer::version_line()))
+        );
+        for report in reports {
+            println!(
+                "  {} {}  {}  {}",
+                term::cyan("→"),
+                paths::pretty(&report.input),
+                term::dim("=>"),
+                paths::pretty(&report.output)
+            );
+            match &report.error {
+                Some(error) => println!("      {}", term::red(error)),
+                None => println!(
+                    "      {} → {} · q {} · {}×{} · target {}",
+                    human::bytes(report.before),
+                    human::bytes(report.after),
+                    report.quality,
+                    report.width,
+                    report.height,
+                    human::bytes(opts.max_bytes)
+                ),
+            }
+        }
+        println!(
+            "\n  {} · target {} per image",
+            human::files(reports.len()),
+            human::bytes(opts.max_bytes)
+        );
+    } else if !quiet {
+        for report in &succeeded {
+            println!(
+                "{} {} · {} → {} · q {} · {}×{}",
+                term::green("✓"),
+                paths::pretty(&report.output),
+                human::bytes(report.before),
+                human::bytes(report.after),
+                report.quality,
+                report.width,
+                report.height
+            );
+        }
+    }
+
+    if !failed.is_empty() {
+        for report in &failed {
+            println!("{} {}", term::red("✗"), paths::pretty(&report.input));
+            if let Some(error) = &report.error {
+                for line in error.lines() {
+                    println!("      {}", term::dim(line));
+                }
+            }
+        }
+    }
+
+    if dry_run {
+        return;
+    }
+
+    let before: u64 = succeeded.iter().map(|report| report.before).sum();
+    let after: u64 = succeeded.iter().map(|report| report.after).sum();
+    let change = if before > 0 {
+        (after as f64 / before as f64 - 1.0) * 100.0
+    } else {
+        0.0
+    };
+    println!(
+        "{} {} shrunk · {} → {} ({change:+.1}%) · {}",
+        term::green("✓"),
+        succeeded.len(),
+        human::bytes(before),
+        human::bytes(after),
+        human::duration(elapsed)
+    );
 }
 
 fn absolute(path: &Path) -> PathBuf {

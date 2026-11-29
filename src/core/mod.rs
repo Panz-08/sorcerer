@@ -26,6 +26,7 @@ pub mod options;
 pub mod pdf_render;
 pub mod pdf_write;
 pub mod progress;
+pub mod shrink;
 pub mod svg;
 
 pub use batch::{BatchSpec, Job, JobProgressFn, JobResult, Plan, Summary};
@@ -38,3 +39,4 @@ pub use options::{
     ConvertOptions, Fit, Flip, PageSelection, PageSize, Resize, Rotation, parse_color,
 };
 pub use progress::{Progress, ProgressFn, noop as noop_progress};
+pub use shrink::{ShrinkOptions, ShrinkOutcome, parse_size};

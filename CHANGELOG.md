@@ -2,6 +2,23 @@
 
 All notable changes to Sorcerer are documented here.
 
+## [0.2.0] — 2026-11-29
+
+### Added
+
+- `sorce shrink` (`sh`) compresses images so they stay below a maximum file
+  size. It flattens alpha onto white, applies an optional `--max-dim`
+  downscale, then binary-searches JPEG quality (down to `--min-quality`) and
+  progressively downscales until the target fits or the short side reaches
+  64 px.
+- Human readable `--max` sizes: `500kb`, `900k`, `1.5mb`, `2M`, `750000`
+  (K/M are binary).
+- Default `<stem>.min.jpg` output, `-o` file or directory targets, atomic
+  writes, overwrite protection, dry-run planning, and before/after byte
+  summaries with percentage reduction.
+- Unit and end-to-end coverage for size parsing, the shrink core, default
+  naming, and invalid targets.
+
 ## [0.1.0] — 2026-11-16
 
 ### Added
@@ -29,4 +46,5 @@ All notable changes to Sorcerer are documented here.
   shell completion generation.
 - MIT license.
 
+[0.2.0]: https://github.com/Panz-08/sorcerer/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Panz-08/sorcerer/releases/tag/v0.1.0
