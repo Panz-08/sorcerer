@@ -118,6 +118,17 @@ pub fn route(source: Format, target: Format) -> Result<Route> {
         };
     }
     if source.is_media() {
+        if source.is_audio() {
+            return match target {
+                t if t.is_audio() => Ok(Route::MediaToMedia),
+                _ => Err(unsupported_hint(
+                    source,
+                    target,
+                    "audio can only be converted to another audio format; \
+                     video frames are not available in audio files",
+                )),
+            };
+        }
         return match target {
             Format::Gif => Ok(Route::MediaToMedia),
             t if t.is_raster() => Ok(Route::MediaToImage),
@@ -195,7 +206,7 @@ pub fn convert_file(
         Route::PdfToPdf => pdf_render::subset(input, &output, opts, progress),
         Route::DocToPdf => doc_to_pdf(input, &output, opts, progress),
         Route::DocToRaster => doc_to_raster(input, &output, opts, progress),
-        Route::DocToText => doc_to_text(input, &output, opts, progress),
+        Route::DocToText => doc_to_text(input, &output, opts, opts.target, progress),
         Route::DocToDoc => doc_to_doc(input, &output, opts, progress),
         Route::TextToPdf => text_to_pdf(input, &output, source, opts, progress),
         Route::TextToRaster => text_to_raster(input, &output, source, opts, progress),
@@ -335,6 +346,7 @@ fn doc_to_text(
     input: &Path,
     output: &Path,
     opts: &ConvertOptions,
+    target: Format,
     progress: &ProgressFn,
 ) -> Result<Vec<PathBuf>> {
     progress(Progress::stage("converting with LibreOffice", 0.3));
@@ -342,7 +354,7 @@ fn doc_to_text(
         .prefix("sorcerer-doc-text-")
         .tempdir()
         .map_err(|e| Error::io(std::env::temp_dir(), e))?;
-    let produced = docs::office_convert(input, Format::Txt, workdir.path())?;
+    let produced = docs::office_convert(input, target, workdir.path())?;
     docs::move_file(&produced, output, opts.overwrite)?;
     progress(Progress::stage("done", 1.0));
     Ok(vec![output.to_path_buf()])
@@ -458,6 +470,12 @@ mod tests {
             route(Format::Mp4, Format::Mp3).unwrap(),
             Route::MediaToMedia
         );
+        assert_eq!(
+            route(Format::Mp3, Format::Opus).unwrap(),
+            Route::MediaToMedia
+        );
         assert!(route(Format::Png, Format::Docx).is_err());
+        assert!(route(Format::Mp3, Format::Mp4).is_err());
+        assert!(route(Format::Mp3, Format::Gif).is_err());
     }
 }

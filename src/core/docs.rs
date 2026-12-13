@@ -112,87 +112,97 @@ fn collapse_blank_lines(text: &str) -> String {
 pub fn html_to_text(html: &str) -> String {
     let mut out = String::new();
     let mut chars = html.chars().peekable();
-    let mut skip_until: Option<String> = None;
 
     while let Some(ch) = chars.next() {
-        if let Some(end) = &skip_until {
-            // Skip script/style content.
-            if ch == '<' {
-                let mut candidate = String::from("<");
-                for _ in 0..end.len() + 1 {
-                    if let Some(next) = chars.next() {
-                        candidate.push(next);
-                    }
-                }
-                if candidate.to_ascii_lowercase().starts_with(end) {
-                    skip_until = None;
-                }
-            }
-            continue;
-        }
-
         if ch == '<' {
+            // Only treat `<` as the start of a tag when it is followed by a
+            // tag-like character. This keeps plain text such as `a < b`.
+            let tag_like = chars
+                .peek()
+                .is_some_and(|next| next.is_ascii_alphabetic() || matches!(next, '/' | '!' | '?'));
+            if !tag_like {
+                out.push('<');
+                continue;
+            }
+
             let mut tag = String::from("<");
-            for next in chars.by_ref() {
-                tag.push(next);
-                if next == '>' {
+            let mut closed = false;
+            for _ in 0..2048 {
+                if let Some(next) = chars.next() {
+                    tag.push(next);
+                    if next == '>' {
+                        closed = true;
+                        break;
+                    }
+                } else {
                     break;
                 }
             }
+            if !closed {
+                // An unterminated `<...` is just text.
+                out.push_str(&tag);
+                continue;
+            }
+
             let lower = tag.to_ascii_lowercase();
             if lower.starts_with("<script") {
-                skip_until = Some("</script".to_string());
+                skip_html_element(&mut chars, "</script");
             } else if lower.starts_with("<style") {
-                skip_until = Some("</style".to_string());
+                skip_html_element(&mut chars, "</style");
             } else if lower.starts_with("<br")
                 || lower.starts_with("</p")
                 || lower.starts_with("</div")
                 || lower.starts_with("</h")
                 || lower.starts_with("<li")
+                || lower.starts_with("</li")
+                || lower.starts_with("</tr")
+                || lower.starts_with("</table")
             {
                 out.push('\n');
             }
             continue;
         }
+
         if ch == '&' {
+            // Entities are short (`&amp;`, `&#x27;`). If we hit whitespace or
+            // another `&` first, this was a literal ampersand: restore it and
+            // everything we looked at.
             let mut entity = String::new();
-            for _ in 0..12 {
-                if let Some(&next) = chars.peek() {
-                    if next == ';' {
-                        chars.next();
+            let mut terminated = false;
+            let mut lookahead = None;
+            while entity.len() < 32 {
+                match chars.next() {
+                    Some(';') => {
+                        terminated = true;
                         break;
                     }
-                    entity.push(next);
-                    chars.next();
-                } else {
-                    break;
+                    Some(next)
+                        if next.is_ascii_alphanumeric() || matches!(next, '#' | 'x' | 'X') =>
+                    {
+                        entity.push(next);
+                    }
+                    Some(next) => {
+                        lookahead = Some(next);
+                        break;
+                    }
+                    None => break,
                 }
             }
-            let decoded = match entity.as_str() {
-                "amp" => Some('&'),
-                "lt" => Some('<'),
-                "gt" => Some('>'),
-                "quot" => Some('"'),
-                "apos" | "#39" => Some('\''),
-                "nbsp" => Some(' '),
-                "mdash" => Some('—'),
-                "ndash" => Some('–'),
-                "hellip" => Some('…'),
-                "copy" => Some('©'),
-                "reg" => Some('®'),
-                "trade" => Some('™'),
-                other if other.starts_with("#x") || other.starts_with("#X") => {
-                    u32::from_str_radix(&other[2..], 16)
-                        .ok()
-                        .and_then(char::from_u32)
+            if terminated {
+                match decode_entity(&entity) {
+                    Some(decoded) => out.push(decoded),
+                    None => {
+                        out.push('&');
+                        out.push_str(&entity);
+                        out.push(';');
+                    }
                 }
-                other if other.starts_with('#') => {
-                    other[1..].parse::<u32>().ok().and_then(char::from_u32)
-                }
-                _ => None,
-            };
-            if let Some(ch) = decoded {
-                out.push(ch);
+            } else {
+                out.push('&');
+                out.push_str(&entity);
+            }
+            if let Some(next) = lookahead {
+                out.push(next);
             }
             continue;
         }
@@ -200,6 +210,50 @@ pub fn html_to_text(html: &str) -> String {
     }
 
     collapse_blank_lines(&out)
+}
+
+fn skip_html_element(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, closing: &str) {
+    let target: Vec<char> = closing.chars().collect();
+    let mut window: Vec<char> = Vec::with_capacity(target.len());
+    for next in chars.by_ref() {
+        window.push(next.to_ascii_lowercase());
+        if window.len() > target.len() {
+            window.remove(0);
+        }
+        if window == target {
+            // Consume the final `>` of the closing tag.
+            for end in chars.by_ref() {
+                if end == '>' {
+                    break;
+                }
+            }
+            break;
+        }
+    }
+}
+
+fn decode_entity(entity: &str) -> Option<char> {
+    match entity {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" | "#39" => Some('\''),
+        "nbsp" => Some(' '),
+        "mdash" => Some('—'),
+        "ndash" => Some('–'),
+        "hellip" => Some('…'),
+        "copy" => Some('©'),
+        "reg" => Some('®'),
+        "trade" => Some('™'),
+        other if other.starts_with("#x") || other.starts_with("#X") => {
+            u32::from_str_radix(&other[2..], 16)
+                .ok()
+                .and_then(char::from_u32)
+        }
+        other if other.starts_with('#') => other[1..].parse::<u32>().ok().and_then(char::from_u32),
+        _ => None,
+    }
 }
 
 fn escape_html(text: &str) -> String {
@@ -599,6 +653,22 @@ mod tests {
     fn html_strips_tags() {
         let text = html_to_text("<p>Hello <b>world</b> &amp; friends</p>");
         assert!(text.contains("Hello world & friends"));
+    }
+
+    #[test]
+    fn html_keeps_literal_ampersands_and_angles() {
+        let text = html_to_text("<p>Tom & Jerry: 1 < 2 &unknown; &#x27;ok&#39;</p>");
+        assert!(text.contains("Tom & Jerry: 1 < 2"), "{text}");
+        assert!(text.contains("&unknown;"), "{text}");
+        assert!(text.contains("'ok'"), "{text}");
+    }
+
+    #[test]
+    fn html_skips_script_and_style() {
+        let text = html_to_text(
+            "<style>body { color: red }</style><script>alert('x')</script><p>visible</p>",
+        );
+        assert_eq!(text, "visible");
     }
 
     #[test]

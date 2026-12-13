@@ -130,6 +130,47 @@ fn shrink_rejects_invalid_max_size() {
 }
 
 #[test]
+fn shrink_supports_avif_and_the_sh_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("noise.png");
+    write_noise_png(&input, 160, 120);
+    let expected = dir.path().join("noise.min.avif");
+
+    Command::cargo_bin("sorce")
+        .unwrap()
+        .arg("sh")
+        .arg(&input)
+        .args(["--to", "avif", "--max", "64kb", "--quiet"])
+        .assert()
+        .success();
+
+    assert!(expected.exists());
+    assert!(std::fs::metadata(&expected).unwrap().len() <= 64 * 1024);
+}
+
+#[test]
+fn shrink_recurses_and_ignores_non_images() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    write_noise_png(&dir.path().join("top.png"), 64, 64);
+    write_noise_png(&nested.join("deep.png"), 64, 64);
+    std::fs::write(dir.path().join("notes.txt"), "not an image").unwrap();
+
+    Command::cargo_bin("sorce")
+        .unwrap()
+        .args(["shrink", "-r"])
+        .arg(dir.path())
+        .args(["--max", "80kb", "--quiet"])
+        .assert()
+        .success();
+
+    assert!(dir.path().join("top.min.jpg").exists());
+    assert!(nested.join("deep.min.jpg").exists());
+    assert!(!dir.path().join("notes.min.jpg").exists());
+}
+
+#[test]
 fn inspect_json_reports_dimensions() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("tiny.png");

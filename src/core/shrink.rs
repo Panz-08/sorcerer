@@ -1,17 +1,20 @@
 //! Compress images to fit within a maximum file size.
 //!
-//! The compressor only emits JPEG for now. It searches for the highest JPEG
-//! quality that keeps the encoded image under a byte budget and, when even the
-//! lowest allowed quality is too large, progressively downscales the image.
+//! The compressor emits JPEG by default and can also write AVIF. It searches
+//! for the highest quality that keeps the encoded image under a byte budget
+//! and, when even the lowest allowed quality is too large, progressively
+//! downscales the image.
 
 use std::io::Write;
 use std::path::Path;
 
 use image::DynamicImage;
+use image::codecs::avif::AvifEncoder;
 use image::codecs::jpeg::JpegEncoder;
 use tempfile::NamedTempFile;
 
 use super::error::{Error, Result};
+use super::format::Format;
 use super::image_ops::{flatten, load_image, resize_image};
 use super::options::{Fit, Resize};
 use crate::util::human;
@@ -22,9 +25,11 @@ pub const MIN_SHORT_SIDE: u32 = 64;
 /// Knobs for [`shrink_image`] and [`shrink_file`].
 #[derive(Debug, Clone)]
 pub struct ShrinkOptions {
+    /// Encoded output format. JPEG and AVIF support a quality search.
+    pub target: Format,
     /// Maximum encoded size in bytes.
     pub max_bytes: u64,
-    /// Lowest JPEG quality the search may use (1–100).
+    /// Lowest quality the search may use (1–100).
     pub min_quality: u8,
     /// Optional downscale applied before compression (contain semantics).
     pub max_dim: Option<Resize>,
@@ -44,6 +49,12 @@ impl ShrinkOptions {
                 self.min_quality
             )));
         }
+        if !matches!(self.target, Format::Jpeg | Format::Avif) {
+            return Err(Error::InvalidOption(format!(
+                "shrink can only write JPEG or AVIF (got {})",
+                self.target.label()
+            )));
+        }
         Ok(())
     }
 }
@@ -51,9 +62,9 @@ impl ShrinkOptions {
 /// A successful compression result.
 #[derive(Debug, Clone)]
 pub struct ShrinkOutcome {
-    /// Encoded JPEG bytes.
+    /// Encoded bytes (JPEG or AVIF, depending on the requested target).
     pub data: Vec<u8>,
-    /// JPEG quality that was used.
+    /// Quality that was used.
     pub quality: u8,
     /// Final width in pixels.
     pub width: u32,
@@ -187,7 +198,7 @@ pub fn shrink_image(img: DynamicImage, opts: &ShrinkOptions) -> Result<ShrinkOut
     }
 }
 
-/// Load, shrink and atomically write a JPEG.
+/// Load, shrink and atomically write the configured format.
 pub fn shrink_file(
     input: &Path,
     output: &Path,
@@ -231,7 +242,7 @@ fn best_quality(img: &DynamicImage, opts: &ShrinkOptions) -> Result<Option<(u8, 
 
     while low <= high {
         let quality = low + (high - low) / 2;
-        let data = encode_jpeg(img, quality as u8)?;
+        let data = encode_image(img, opts.target, quality as u8)?;
         if data.len() as u64 <= opts.max_bytes {
             best = Some((quality as u8, data));
             low = quality + 1;
@@ -242,11 +253,21 @@ fn best_quality(img: &DynamicImage, opts: &ShrinkOptions) -> Result<Option<(u8, 
     Ok(best)
 }
 
-fn encode_jpeg(img: &DynamicImage, quality: u8) -> Result<Vec<u8>> {
-    let rgb = img.to_rgb8();
+fn encode_image(img: &DynamicImage, target: Format, quality: u8) -> Result<Vec<u8>> {
+    let quality = quality.clamp(1, 100);
     let mut out = Vec::new();
-    let mut encoder = JpegEncoder::new_with_quality(&mut out, quality.clamp(1, 100));
-    encoder.encode_image(&rgb).map_err(Error::Image)?;
+    match target {
+        Format::Jpeg => {
+            let rgb = img.to_rgb8();
+            let mut encoder = JpegEncoder::new_with_quality(&mut out, quality);
+            encoder.encode_image(&rgb).map_err(Error::Image)?;
+        }
+        Format::Avif => {
+            let encoder = AvifEncoder::new_with_speed_quality(&mut out, 8, quality);
+            img.write_with_encoder(encoder).map_err(Error::Image)?;
+        }
+        _ => return Err(Error::unsupported("image", target.label())),
+    }
     Ok(out)
 }
 
@@ -318,6 +339,7 @@ mod tests {
     #[test]
     fn shrinks_noise_under_target() {
         let opts = ShrinkOptions {
+            target: Format::Jpeg,
             max_bytes: 40 * 1024,
             min_quality: 30,
             max_dim: None,
@@ -334,8 +356,38 @@ mod tests {
     }
 
     #[test]
+    fn shrinks_to_avif_under_target() {
+        let opts = ShrinkOptions {
+            target: Format::Avif,
+            max_bytes: 64 * 1024,
+            min_quality: 20,
+            max_dim: None,
+        };
+        let outcome = shrink_image(noise_image(160, 120), &opts).unwrap();
+        assert!(outcome.data.len() as u64 <= opts.max_bytes);
+        assert!(
+            outcome
+                .data
+                .get(4..8)
+                .is_some_and(|box_type| box_type == b"ftyp")
+        );
+    }
+
+    #[test]
+    fn rejects_unsupported_targets() {
+        let opts = ShrinkOptions {
+            target: Format::Webp,
+            max_bytes: 100_000,
+            min_quality: 20,
+            max_dim: None,
+        };
+        assert!(opts.validate().is_err());
+    }
+
+    #[test]
     fn applies_max_dim_without_upscaling() {
         let opts = ShrinkOptions {
+            target: Format::Jpeg,
             max_bytes: 200 * 1024,
             min_quality: 20,
             max_dim: Some(Resize::parse("400x").unwrap()),
@@ -344,6 +396,7 @@ mod tests {
         assert!(outcome.width <= 400);
 
         let small = ShrinkOptions {
+            target: Format::Jpeg,
             max_bytes: 200 * 1024,
             min_quality: 20,
             max_dim: Some(Resize::parse("4000x").unwrap()),

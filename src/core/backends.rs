@@ -129,7 +129,11 @@ fn tail(text: &str, max: usize) -> String {
     if trimmed.len() <= max {
         return trimmed.to_string();
     }
-    let start = trimmed.len() - max;
+    let mut start = trimmed.len() - max;
+    // `start` is a byte offset, so make sure we do not split a UTF-8 sequence.
+    while start < trimmed.len() && !trimmed.is_char_boundary(start) {
+        start += 1;
+    }
     format!("…{}", &trimmed[start..])
 }
 
@@ -216,4 +220,22 @@ pub fn ffmpeg_has_encoder(name: &str) -> bool {
             .unwrap_or_default()
     });
     encoders.iter().any(|e| e == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tail;
+
+    #[test]
+    fn tail_keeps_utf8_boundaries() {
+        let text = "galat: ñandú inválido ✓";
+        let cut = tail(text, 6);
+        assert!(cut.starts_with('…'));
+        assert!(cut.chars().count() > 1);
+    }
+
+    #[test]
+    fn tail_keeps_short_text() {
+        assert_eq!(tail("  ok  ", 20), "ok");
+    }
 }

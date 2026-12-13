@@ -2,7 +2,7 @@
 
 All notable changes to Sorcerer are documented here.
 
-## [0.2.0] — 2026-11-29
+## [0.2.0] — 2026-12-13
 
 ### Added
 
@@ -11,13 +11,41 @@ All notable changes to Sorcerer are documented here.
   downscale, then binary-searches JPEG quality (down to `--min-quality`) and
   progressively downscales until the target fits or the short side reaches
   64 px.
+- `sorce shrink --to avif` uses the same quality search and downscaling with
+  the native AVIF encoder.
+- `sorce shrink -r/--recursive` walks directories and only picks up image
+  files, so mixed folders no longer fail on documents or media.
 - Human readable `--max` sizes: `500kb`, `900k`, `1.5mb`, `2M`, `750000`
   (K/M are binary).
-- Default `<stem>.min.jpg` output, `-o` file or directory targets, atomic
-  writes, overwrite protection, dry-run planning, and before/after byte
-  summaries with percentage reduction.
+- Default `<stem>.min.jpg` / `<stem>.min.avif` output, `-o` file or directory
+  targets, atomic writes, overwrite protection, dry-run planning, and
+  before/after byte summaries with percentage reduction.
 - Unit and end-to-end coverage for size parsing, the shrink core, default
-  naming, and invalid targets.
+  naming, AVIF output, recursive collection, and invalid targets.
+
+### Fixed
+
+- Video→video conversions now honour `--resize`, `--rotate`, `--flip` and
+  `--grayscale`; GIF conversions keep those transforms alongside the palette
+  pipeline. Audio sources only accept audio targets and fail with a clear
+  message instead of running a doomed ffmpeg command.
+- ffmpeg, Ghostscript and the JXL/WebP encoders write to a temporary file and
+  only replace the destination on success, so a failed conversion no longer
+  deletes or truncates an existing output.
+- PDF rendering into several chunks (non-contiguous page selections) no longer
+  mixes page numbers or lets one chunk overwrite another, including the
+  Ghostscript fallback which numbers pages from 1 per invocation.
+- Office→CSV/TXT conversions honour the requested target filter instead of
+  always asking LibreOffice for plain text.
+- HTML→text keeps literal `&`/`<` characters, decodes entities and unknown
+  entities without dropping the following text, and skips `<script>`/`<style>`
+  content reliably.
+- `sorce m`, `sorce i` and `sorce f` are recognised as subcommand aliases
+  instead of being treated as file names for `convert`.
+- Error tails from external tools no longer panic when the cut lands inside a
+  multi-byte UTF-8 character.
+- Merging PDFs together with images always uses the PDF unite path instead of
+  the image-only writer.
 
 ## [0.1.0] — 2026-11-16
 

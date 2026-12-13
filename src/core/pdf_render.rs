@@ -256,6 +256,9 @@ fn render_to_png(
         let chunks = chunks_for(selected);
         let mut all = Vec::new();
         for (index, chunk) in chunks.iter().enumerate() {
+            // Each chunk gets its own prefix so a page number collision can
+            // never overwrite an earlier chunk.
+            let chunk_prefix = chunk_prefix(prefix, index);
             progress(Progress::stage(
                 format!("rendering PDF at {dpi} dpi"),
                 0.1 + 0.1 * (index as f32 / chunks.len().max(1) as f32),
@@ -271,20 +274,19 @@ fn render_to_png(
                 args.push(end.to_string().into());
             }
             args.push(input.as_os_str().to_os_string());
-            args.push(prefix.as_os_str().to_os_string());
+            args.push(chunk_prefix.as_os_str().to_os_string());
             backends::run_checked(&pdftoppm, args, "pdftoppm (install poppler-utils)")?;
-            all.extend(collect_pngs(prefix)?);
+            all.extend(collect_pngs(&chunk_prefix)?);
         }
-        all.sort_by_key(|(page, _)| *page);
-        all.dedup_by_key(|(page, _)| *page);
-        return Ok(all);
+        return Ok(dedup_pages(all));
     }
 
     if let Some(gs) = backends::which("gs") {
         let chunks = chunks_for(selected);
         let mut all = Vec::new();
-        for chunk in chunks {
-            let output_pattern = format!("{}-%d.png", prefix.display());
+        for (index, chunk) in chunks.iter().enumerate() {
+            let chunk_prefix = chunk_prefix(prefix, index);
+            let output_pattern = format!("{}-%d.png", chunk_prefix.display());
             let mut args: Vec<std::ffi::OsString> = vec![
                 "-q".into(),
                 "-dNOPAUSE".into(),
@@ -302,10 +304,23 @@ fn render_to_png(
             args.push(format!("-sOutputFile={output_pattern}").into());
             args.push(input.as_os_str().to_os_string());
             backends::run_checked(&gs, args, "ghostscript")?;
-            all.extend(collect_pngs(prefix)?);
+
+            let mut found = collect_pngs(&chunk_prefix)?;
+            found.sort_by_key(|(page, _)| *page);
+            // Ghostscript numbers `%d` from the first page it renders, so a
+            // chunk starting at page 9 can still produce `*-1.png`.
+            let start = chunk.start.unwrap_or(1);
+            let in_range = found
+                .iter()
+                .all(|(page, _)| *page >= start && chunk.end.is_none_or(|end| *page <= end));
+            if !in_range {
+                for (offset, entry) in found.iter_mut().enumerate() {
+                    entry.0 = start + offset as u32;
+                }
+            }
+            all.extend(found);
         }
-        all.sort_by_key(|(page, _)| *page);
-        all.dedup_by_key(|(page, _)| *page);
+        all = dedup_pages(all);
         if !all.is_empty() {
             return Ok(all);
         }
@@ -327,15 +342,42 @@ fn render_to_png(
             args.push(range.into());
         }
         backends::run_checked(&mutool, args, "mutool")?;
-        let mut all = collect_pngs(prefix)?;
-        all.sort_by_key(|(page, _)| *page);
-        return Ok(all);
+        let mut found = collect_pngs(prefix)?;
+        found.sort_by_key(|(page, _)| *page);
+        // Mutool may number the output relative to the selection. When the
+        // parsed numbers are not exactly the requested pages, map by order.
+        if !selected.is_empty() && found.len() == selected.len() {
+            let parsed_matches = found
+                .iter()
+                .zip(selected.iter())
+                .all(|((page, _), wanted)| page == wanted);
+            if !parsed_matches {
+                for (offset, entry) in found.iter_mut().enumerate() {
+                    entry.0 = selected[offset];
+                }
+            }
+        }
+        return Ok(dedup_pages(found));
     }
 
     Err(Error::missing(
         "pdftoppm / gs / mutool",
         "install poppler-utils: sudo apt install poppler-utils (or ghostscript / mupdf-tools)",
     ))
+}
+
+fn chunk_prefix(prefix: &Path, index: usize) -> PathBuf {
+    let name = prefix
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "page".to_string());
+    prefix.with_file_name(format!("{name}-chunk{index}"))
+}
+
+fn dedup_pages(mut pages: Vec<(u32, PathBuf)>) -> Vec<(u32, PathBuf)> {
+    pages.sort_by_key(|(page, _)| *page);
+    pages.dedup_by_key(|(page, _)| *page);
+    pages
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -122,6 +122,11 @@ pub fn convert_media(
     }
 
     progress(Progress::stage("converting media", 0.2));
+    let workdir = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let temp = image_ops::temp_output_path(workdir, opts.target)?;
     let mut args: Vec<OsString> = vec![
         "-y".into(),
         "-nostdin".into(),
@@ -131,15 +136,48 @@ pub fn convert_media(
         input.as_os_str().to_os_string(),
     ];
     args.extend(media_arguments(opts.target, opts));
-    args.push(output.as_os_str().to_os_string());
+    args.push(temp.as_os_str().to_os_string());
 
-    let result = backends::run_checked(&ffmpeg, args, "ffmpeg");
-    if let Err(err) = result {
-        let _ = std::fs::remove_file(output);
+    if let Err(err) = backends::run_checked(&ffmpeg, args, "ffmpeg") {
+        // Remove only our temporary file; a pre-existing output is untouched.
+        let _ = std::fs::remove_file(&temp);
         return Err(err);
     }
+    image_ops::install_output(&temp, output, opts.overwrite)?;
     progress(Progress::stage("done", 1.0));
     Ok(vec![output.to_path_buf()])
+}
+
+/// Filters that apply to every video target (resize, rotate, flip, grayscale).
+fn video_transform_filters(opts: &ConvertOptions) -> Vec<String> {
+    let mut filters = Vec::new();
+    if let Some(resize) = opts.resize {
+        let width = resize
+            .width
+            .map(|w| format!("trunc({w}/2)*2"))
+            .unwrap_or_else(|| "-2".to_string());
+        let height = resize
+            .height
+            .map(|h| format!("trunc({h}/2)*2"))
+            .unwrap_or_else(|| "-2".to_string());
+        filters.push(format!("scale={width}:{height}"));
+    }
+    match opts.rotate.degrees() {
+        90 => filters.push("transpose=1".to_string()),
+        180 => filters.push("hflip,vflip".to_string()),
+        270 => filters.push("transpose=2".to_string()),
+        _ => {}
+    }
+    match opts.flip {
+        crate::core::options::Flip::Horizontal => filters.push("hflip".to_string()),
+        crate::core::options::Flip::Vertical => filters.push("vflip".to_string()),
+        crate::core::options::Flip::Both => filters.push("hflip,vflip".to_string()),
+        crate::core::options::Flip::None => {}
+    }
+    if opts.grayscale {
+        filters.push("hue=s=0".to_string());
+    }
+    filters
 }
 
 fn media_arguments(target: Format, opts: &ConvertOptions) -> Vec<OsString> {
@@ -150,6 +188,8 @@ fn media_arguments(target: Format, opts: &ConvertOptions) -> Vec<OsString> {
         .round()
         .clamp(0.0, 63.0);
     let mut args: Vec<OsString> = Vec::new();
+    let filters = video_transform_filters(opts);
+    let filter_arg = filters.join(",");
     match target {
         Format::Mp4 | Format::Mkv | Format::Mov => {
             args.extend(strings([
@@ -166,6 +206,9 @@ fn media_arguments(target: Format, opts: &ConvertOptions) -> Vec<OsString> {
                 "-b:a",
                 "192k",
             ]));
+            if !filter_arg.is_empty() {
+                args.extend(strings(["-vf", &filter_arg]));
+            }
             if target == Format::Mp4 {
                 args.extend(strings(["-movflags", "+faststart"]));
             }
@@ -183,6 +226,9 @@ fn media_arguments(target: Format, opts: &ConvertOptions) -> Vec<OsString> {
                 "-b:a",
                 "128k",
             ]));
+            if !filter_arg.is_empty() {
+                args.extend(strings(["-vf", &filter_arg]));
+            }
         }
         Format::Avi => {
             args.extend(strings([
@@ -195,6 +241,9 @@ fn media_arguments(target: Format, opts: &ConvertOptions) -> Vec<OsString> {
                 "-q:a",
                 "3",
             ]));
+            if !filter_arg.is_empty() {
+                args.extend(strings(["-vf", &filter_arg]));
+            }
         }
         Format::Gif => {
             let fps = opts.fps.clamp(1.0, 60.0);
@@ -203,9 +252,15 @@ fn media_arguments(target: Format, opts: &ConvertOptions) -> Vec<OsString> {
                 .and_then(|r| r.width)
                 .unwrap_or(960)
                 .clamp(16, 1920);
-            let filter = format!(
-                "fps={fps},scale='min({width},iw)':-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5"
-            );
+            let mut chain: Vec<String> = filters
+                .into_iter()
+                .filter(|f| !f.starts_with("scale="))
+                .collect();
+            chain.push(format!("fps={fps}"));
+            chain.push(format!(
+                "scale='min({width},iw)':-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5"
+            ));
+            let filter = chain.join(",");
             args.extend(strings(["-vf", &filter, "-loop", "0"]));
         }
         Format::Mp3 => {
@@ -333,5 +388,46 @@ mod tests {
         assert_eq!(parse_rate("30000/1001"), Some(29.97002997002997));
         assert_eq!(parse_rate("25/1"), Some(25.0));
         assert_eq!(parse_rate("bad"), None);
+    }
+
+    #[test]
+    fn video_filters_apply_transform_options() {
+        use crate::core::options::{Flip, Resize, Rotation};
+
+        let mut opts = ConvertOptions {
+            target: Format::Mp4,
+            rotate: Rotation::Deg90,
+            flip: Flip::Horizontal,
+            grayscale: true,
+            ..ConvertOptions::default()
+        };
+        opts.resize = Some(Resize::parse("640x").unwrap());
+        let args = media_arguments(Format::Mp4, &opts)
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(args.contains("scale=trunc(640/2)*2:-2"), "{args}");
+        assert!(args.contains("transpose=1"), "{args}");
+        assert!(args.contains("hflip"), "{args}");
+        assert!(args.contains("hue=s=0"), "{args}");
+    }
+
+    #[test]
+    fn gif_filters_keep_the_palette_pipeline() {
+        let opts = ConvertOptions {
+            target: Format::Gif,
+            fps: 15.0,
+            grayscale: true,
+            ..ConvertOptions::default()
+        };
+        let args = media_arguments(Format::Gif, &opts)
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(args.contains("fps=15"), "{args}");
+        assert!(args.contains("palettegen"), "{args}");
+        assert!(args.contains("hue=s=0"), "{args}");
     }
 }

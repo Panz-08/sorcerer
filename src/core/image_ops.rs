@@ -199,19 +199,22 @@ pub fn encode(
     progress(Progress::stage("encoding", 0.72));
 
     if target == Format::Jxl {
-        match jxl_ffmpeg(img, path, opts.quality, parent) {
+        let temp = temp_output_path(parent, target)?;
+        match jxl_ffmpeg(img, &temp, opts.quality, parent) {
             Ok(true) => {
+                install_output(&temp, path, opts.overwrite)?;
                 progress(Progress::stage("done", 1.0));
                 return Ok(());
             }
             Ok(false) => {
+                let _ = std::fs::remove_file(&temp);
                 return Err(Error::missing(
                     "ffmpeg (libjxl)",
                     "install ffmpeg with JPEG XL support, or choose AVIF/WebP/PNG",
                 ));
             }
             Err(err) => {
-                let _ = std::fs::remove_file(path);
+                let _ = std::fs::remove_file(&temp);
                 return Err(err);
             }
         }
@@ -220,18 +223,21 @@ pub fn encode(
     // Lossy WebP needs libwebp. We use ffmpeg when it is available and fall
     // back to the pure-Rust lossless encoder otherwise.
     if target == Format::Webp && opts.quality < 100 {
-        match webp_lossy_ffmpeg(img, path, opts.quality, parent) {
+        let temp = temp_output_path(parent, target)?;
+        match webp_lossy_ffmpeg(img, &temp, opts.quality, parent) {
             Ok(true) => {
+                install_output(&temp, path, opts.overwrite)?;
                 progress(Progress::stage("done", 1.0));
                 return Ok(());
             }
             Ok(false) => {
+                let _ = std::fs::remove_file(&temp);
                 progress(Progress::log(
                     "lossy WebP backend unavailable, using lossless WebP",
                 ));
             }
             Err(err) => {
-                let _ = std::fs::remove_file(path);
+                let _ = std::fs::remove_file(&temp);
                 progress(Progress::log(format!(
                     "lossy WebP failed ({err}), falling back to lossless"
                 )));
@@ -268,6 +274,37 @@ pub fn encode(
 
     progress(Progress::stage("done", 1.0));
     Ok(())
+}
+
+/// Create a temporary path in `dir` that ends with the target extension, so
+/// external encoders (ffmpeg) can guess the container format. The path is free
+/// for the caller to create; a stale placeholder is removed on drop.
+pub(crate) fn temp_output_path(dir: &Path, target: Format) -> Result<PathBuf> {
+    let suffix = format!(".{}", target.extension());
+    let temp = tempfile::Builder::new()
+        .prefix(".sorce-")
+        .suffix(&suffix)
+        .tempfile_in(dir)
+        .map_err(|e| Error::io(dir, e))?;
+    let path = temp.path().to_path_buf();
+    drop(temp);
+    Ok(path)
+}
+
+/// Move a finished temporary file into its final place, never destroying an
+/// existing file unless `overwrite` is set.
+pub(crate) fn install_output(temp: &Path, output: &Path, overwrite: bool) -> Result<()> {
+    if output.exists() {
+        if !overwrite {
+            let _ = std::fs::remove_file(temp);
+            return Err(Error::Exists(output.to_path_buf()));
+        }
+        let _ = std::fs::remove_file(output);
+    }
+    std::fs::rename(temp, output).map_err(|e| {
+        let _ = std::fs::remove_file(temp);
+        Error::io(output, e)
+    })
 }
 
 fn encode_to<W: std::io::Write + std::io::Seek>(

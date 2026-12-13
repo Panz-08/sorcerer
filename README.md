@@ -62,7 +62,7 @@ Sorcerer menggabungkan dua sisi:
 - **Batch paralel** dengan worker thread (jumlah worker bisa diatur).
 - **Merge ke PDF** dari gambar, PDF, dokumen, atau teks.
 - **Target-size shrink** — `sorce shrink` compresses images to a byte budget
-  using JPEG quality search and progressive downscaling.
+  using JPEG/AVIF quality search and progressive downscaling.
 - **PDF page selection**: `all`, `1`, `2-5`, `1,3,7-9`, `10-`.
 - **Operasi gambar**: resize, rotate, flip, grayscale, background untuk alpha.
 - **Output aman**: tidak menimpa file secara default; jika target sama dengan
@@ -154,7 +154,7 @@ Rilis siap pakai untuk Linux x86_64 tersedia di
 [halaman Releases](https://github.com/Panz-08/sorcerer/releases/latest):
 
 ```bash
-tar -xzf sorce-v0.1.0-linux-x86_64.tar.gz
+tar -xzf sorce-v0.2.0-linux-x86_64.tar.gz
 sudo install -m 755 sorce /usr/local/bin/sorce
 ```
 
@@ -265,7 +265,7 @@ Tampilan TUI terdiri dari:
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│ ◆ SORCERER   all-in-one converter       by Panz-08 · v0.1.0  │
+│ ◆ SORCERER   all-in-one converter       by Panz-08 · v0.2.0  │
 ├────────────────────────┬─────────────────────────────────────┤
 │ Files                  │ Preview                             │
 │  ..                    │  (gambar / PDF / teks / video)      │
@@ -356,10 +356,10 @@ otomatis dianggap sebagai `convert`.
 | --- | --- | --- |
 | `sorce convert <INPUT...>` | `c`, `conv` | konversi file, folder, atau glob |
 | `sorce batch [PATH...]` | `b` | batch rekursif dengan struktur folder |
-| `sorce shrink <INPUT...> --max <SIZE>` | `sh` | compress images below a target size |
-| `sorce merge <INPUT...> -o <FILE>` | | gabungkan ke satu PDF |
-| `sorce inspect <FILE...>` | `info` | metadata file (teks atau JSON) |
-| `sorce formats` | `list` | daftar format yang didukung |
+| `sorce shrink <INPUT...> --max <SIZE>` | `sh` | compress images below a target size (JPEG/AVIF) |
+| `sorce merge <INPUT...> -o <FILE>` | `m` | gabungkan ke satu PDF |
+| `sorce inspect <FILE...>` | `i`, `info` | metadata file (teks atau JSON) |
+| `sorce formats` | `f`, `list` | daftar format yang didukung |
 | `sorce doctor` | `doc` | cek backend dan codec |
 | `sorce tui [PATH]` | `ui` | buka TUI |
 | `sorce completions <SHELL>` | `complete` | cetak shell completion |
@@ -401,16 +401,17 @@ hanya folder teratas. `-j N` mengatur jumlah worker (0 = satu per CPU).
 sorce shrink INPUT... --max SIZE [OPTIONS]
 ```
 
-Compresses images to JPEG until the encoded file fits the byte budget. The
-highest quality that fits is found first; if even `--min-quality` (default 30)
-is too large, the image is downscaled in 0.9 steps until its short side reaches
-64 px.
+Compresses images to JPEG (default) or AVIF until the encoded file fits the
+byte budget. The highest quality that fits is found first; if even
+`--min-quality` (default 30) is too large, the image is downscaled in 0.9 steps
+until its short side reaches 64 px.
 
 - `--max` accepts `500kb`, `900k`, `1.5mb`, `2M` or `750000` (K/M are binary).
 - `-o` is a file for one input and a directory for several inputs. Without it,
-  Sorcerer writes `<stem>.min.jpg` next to each input.
-- `--to` only supports `jpg`/`jpeg` for now.
+  Sorcerer writes `<stem>.min.jpg` (or `.min.avif`) next to each input.
+- `--to avif` writes AVIF; quality search and downscaling behave the same.
 - `--max-dim 1920x1080` (or `1920x`, `x1080`) downscales before compression.
+- `-r` recurses into directories and ignores files that are not images.
 - `-y` overwrites, `-n` prints the plan, `--quiet` hides per-file output.
 
 ### `merge`
@@ -487,6 +488,9 @@ sorce shrink foto.jpg -o kecil.jpg --max 300kb
 
 # Shrink every PNG in a folder into 900 KB JPEGs
 sorce shrink *.png -o small --max 900k
+
+# Shrink a whole tree to AVIF, recursively
+sorce shrink -r ~/Pictures --to avif --max 500kb -o ~/Pictures/small
 ```
 
 ### PDF

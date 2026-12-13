@@ -217,17 +217,21 @@ pub struct ShrinkArgs {
     #[arg(long, value_name = "SIZE", value_parser = parse_size_arg)]
     pub max: u64,
 
-    /// Output format (JPEG only for now).
-    #[arg(long, value_name = "FORMAT", default_value = "jpg")]
-    pub to: String,
+    /// Output format: jpg (JPEG) or avif.
+    #[arg(long, value_name = "FORMAT", default_value = "jpg", value_parser = parse_format)]
+    pub to: Format,
 
-    /// Lowest JPEG quality to try (1-100).
+    /// Lowest quality to try (1-100).
     #[arg(long, value_name = "1-100", default_value_t = 30)]
     pub min_quality: u8,
 
     /// Downscale before compressing (e.g. 1920x1080, 1920x, x1080).
     #[arg(long, value_name = "WxH")]
     pub max_dim: Option<String>,
+
+    /// Recurse into input directories.
+    #[arg(short = 'r', long)]
+    pub recursive: bool,
 
     /// Replace existing output files.
     #[arg(short = 'y', long)]
@@ -348,7 +352,7 @@ mod tests {
             Some(Command::Shrink(args)) => {
                 assert_eq!(args.max, 1_572_864);
                 assert_eq!(args.min_quality, 40);
-                assert_eq!(args.to, "jpg");
+                assert_eq!(args.to, Format::Jpeg);
             }
             _ => panic!("expected shrink"),
         }

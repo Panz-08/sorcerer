@@ -61,9 +61,12 @@ fn needs_convert(args: &[OsString]) -> bool {
         "shrink",
         "sh",
         "merge",
+        "m",
         "inspect",
+        "i",
         "info",
         "formats",
+        "f",
         "list",
         "doctor",
         "doc",
@@ -223,13 +226,6 @@ struct ShrinkReport {
 }
 
 fn cmd_shrink(args: ShrinkArgs) -> Result<()> {
-    if !args.to.eq_ignore_ascii_case("jpg") && !args.to.eq_ignore_ascii_case("jpeg") {
-        anyhow::bail!(
-            "shrink currently supports JPEG only (--to jpg); got `{}`",
-            args.to
-        );
-    }
-
     let max_dim = match args.max_dim.as_deref() {
         Some(spec) => {
             let parsed = Resize::parse(spec)?;
@@ -238,15 +234,20 @@ fn cmd_shrink(args: ShrinkArgs) -> Result<()> {
         None => None,
     };
     let opts = ShrinkOptions {
+        target: args.to,
         max_bytes: args.max,
         min_quality: args.min_quality,
         max_dim,
     };
     opts.validate().context("invalid shrink options")?;
 
-    let inputs =
-        paths::expand_inputs(&args.inputs, false, &[]).context("could not collect input files")?;
-    let jobs = plan_shrink_jobs(&inputs, args.output.as_deref())?;
+    let image_formats: Vec<Format> = Format::all()
+        .into_iter()
+        .filter(|format| format.is_raster())
+        .collect();
+    let inputs = paths::expand_inputs(&args.inputs, args.recursive, &image_formats)
+        .context("could not collect input files")?;
+    let jobs = plan_shrink_jobs(&inputs, args.output.as_deref(), args.to)?;
 
     let started = Instant::now();
     let visible = !args.quiet && term::stderr_colors();
@@ -318,7 +319,11 @@ fn cmd_shrink(args: ShrinkArgs) -> Result<()> {
     Ok(())
 }
 
-fn plan_shrink_jobs(inputs: &[PathBuf], output: Option<&Path>) -> Result<Vec<(PathBuf, PathBuf)>> {
+fn plan_shrink_jobs(
+    inputs: &[PathBuf],
+    output: Option<&Path>,
+    target: Format,
+) -> Result<Vec<(PathBuf, PathBuf)>> {
     let directory_mode = match output {
         None => false,
         Some(path) => path.is_dir() || inputs.len() > 1,
@@ -328,7 +333,7 @@ fn plan_shrink_jobs(inputs: &[PathBuf], output: Option<&Path>) -> Result<Vec<(Pa
     match output {
         None => {
             for input in inputs {
-                jobs.push((input.clone(), alongside_shrink_path(input)));
+                jobs.push((input.clone(), alongside_shrink_path(input, target)));
             }
         }
         Some(path) if directory_mode => {
@@ -347,14 +352,14 @@ fn plan_shrink_jobs(inputs: &[PathBuf], output: Option<&Path>) -> Result<Vec<(Pa
                 );
             }
             for input in inputs {
-                jobs.push((input.clone(), path.join(shrink_file_name(input))));
+                jobs.push((input.clone(), path.join(shrink_file_name(input, target))));
             }
         }
         Some(path) => {
             if inputs.len() != 1 {
                 anyhow::bail!("a single output file needs exactly one input");
             }
-            jobs.push((inputs[0].clone(), shrink_output_file(path)?));
+            jobs.push((inputs[0].clone(), shrink_output_file(path, target)?));
         }
     }
 
@@ -367,28 +372,43 @@ fn plan_shrink_jobs(inputs: &[PathBuf], output: Option<&Path>) -> Result<Vec<(Pa
     Ok(jobs)
 }
 
-fn shrink_file_name(input: &Path) -> String {
-    format!("{}.min.jpg", paths::file_stem(input))
+fn shrink_extension(target: Format) -> &'static str {
+    match target {
+        Format::Jpeg => "jpg",
+        other => other.extension(),
+    }
 }
 
-fn alongside_shrink_path(input: &Path) -> PathBuf {
-    input.with_file_name(shrink_file_name(input))
+fn shrink_file_name(input: &Path, target: Format) -> String {
+    format!(
+        "{}.min.{}",
+        paths::file_stem(input),
+        shrink_extension(target)
+    )
 }
 
-fn shrink_output_file(path: &Path) -> Result<PathBuf> {
+fn alongside_shrink_path(input: &Path, target: Format) -> PathBuf {
+    input.with_file_name(shrink_file_name(input, target))
+}
+
+fn shrink_output_file(path: &Path, target: Format) -> Result<PathBuf> {
+    let extension = shrink_extension(target);
     if let Some(ext) = path.extension().and_then(|ext| ext.to_str()) {
-        if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
+        let matches = ext.eq_ignore_ascii_case(extension)
+            || (target == Format::Jpeg && ext.eq_ignore_ascii_case("jpeg"));
+        if matches {
             return Ok(path.to_path_buf());
         }
         anyhow::bail!(
-            "shrink writes JPEG; output `{}` has extension .{ext} (use .jpg or .jpeg)",
+            "shrink writes {}; output `{}` has extension .{ext} (use .{extension})",
+            target.label(),
             path.display()
         );
     }
     if path.exists() {
         return Ok(path.to_path_buf());
     }
-    Ok(path.with_extension("jpg"))
+    Ok(path.with_extension(extension))
 }
 
 fn print_shrink_report(
@@ -1068,5 +1088,38 @@ mod shim_tests {
         assert!(!needs_convert(&args(&["sorce", "convert", "a.jpg"])));
         assert!(!needs_convert(&args(&["sorce", "tui"])));
         assert!(!needs_convert(&args(&["sorce", "--version"])));
+    }
+
+    #[test]
+    fn every_subcommand_alias_is_recognised() {
+        for alias in [
+            "convert",
+            "c",
+            "conv",
+            "batch",
+            "b",
+            "shrink",
+            "sh",
+            "merge",
+            "m",
+            "inspect",
+            "i",
+            "info",
+            "formats",
+            "f",
+            "list",
+            "doctor",
+            "doc",
+            "tui",
+            "ui",
+            "completions",
+            "complete",
+            "help",
+        ] {
+            assert!(
+                !needs_convert(&args(&["sorce", alias])),
+                "`{alias}` should not be treated as a file"
+            );
+        }
     }
 }

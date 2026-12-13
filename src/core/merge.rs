@@ -30,10 +30,10 @@ pub fn merge_to_pdf(
         return merge_pdfs(inputs, output, opts, progress);
     }
 
-    if formats
-        .iter()
-        .all(|f| f.is_raster() || *f == Format::Svg || *f == Format::Pdf)
-    {
+    // Pure image/SVG merges can be written natively. Any PDF in the mix must
+    // go through the normalise-and-unite path below, because `merge_native`
+    // cannot embed an existing PDF page.
+    if native_mergeable(&formats) {
         return merge_native(inputs, &formats, output, opts, progress);
     }
 
@@ -69,6 +69,10 @@ pub fn merge_to_pdf(
     Ok(vec![output.to_path_buf()])
 }
 
+fn native_mergeable(formats: &[Format]) -> bool {
+    formats.iter().all(|f| f.is_raster() || *f == Format::Svg)
+}
+
 fn merge_native(
     inputs: &[PathBuf],
     formats: &[Format],
@@ -83,11 +87,6 @@ fn merge_native(
             0.05 + 0.8 * (index as f32 / inputs.len() as f32),
         ));
         match format {
-            Format::Pdf => {
-                // A PDF inside a native image merge is handled by normalising
-                // through the mixed route; this branch is unreachable.
-                return Err(Error::message("internal: unexpected PDF in native merge"));
-            }
             Format::Svg => {
                 let img = svg::render_svg(input, opts.dpi)?;
                 images.push(PdfImage::new(image_ops::transform(img, opts), false));
@@ -203,5 +202,12 @@ mod tests {
         let inputs = vec![PathBuf::from("a.png"), PathBuf::from("b.png")];
         // Format::from_path uses extensions; no filesystem access needed.
         assert!(describe(&inputs).contains("2× PNG"));
+    }
+
+    #[test]
+    fn pdfs_use_the_unite_path() {
+        assert!(native_mergeable(&[Format::Png, Format::Jpeg, Format::Svg]));
+        assert!(!native_mergeable(&[Format::Png, Format::Pdf]));
+        assert!(!native_mergeable(&[Format::Pdf]));
     }
 }
