@@ -746,4 +746,4 @@ Lihat [LICENSE](LICENSE) untuk teks lengkap.
 
 ---
 
-Dibuat dengan Rust, ratatui, dan sedikit sihir. ✨
+Dibuat dengan Rust, ratatui, dan sedikit sihir dan spirit. ✨ 
